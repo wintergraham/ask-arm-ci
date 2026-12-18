@@ -1,0 +1,83 @@
+name: launch
+on:
+  workflow_dispatch:
+    inputs:
+      asset:
+        description: encrypted installer asset (release "builds")
+        required: true
+        default: Ask-0.1.69.5-arm64-setup.exe.enc
+      seconds:
+        description: how long Ask must stay up
+        default: "90"
+permissions:
+  contents: read
+jobs:
+  launch:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - name: Fetch and decrypt the installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ secrets.INSTALLER_KEY }}
+        run: |
+          gh release download builds -R "$GITHUB_REPOSITORY" -p "${{ inputs.asset }}" -D "$RUNNER_TEMP"
+          printf '%s' "$KEY" > "$RUNNER_TEMP/k"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$RUNNER_TEMP/${{ inputs.asset }}" -out "$RUNNER_TEMP/setup.exe" -pass "file:$RUNNER_TEMP/k"
+          rm "$RUNNER_TEMP/k" "$RUNNER_TEMP/${{ inputs.asset }}"
+      - name: Machine
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor | Select-Object Name, Architecture | Format-List
+          [System.Environment]::OSVersion.VersionString
+          Get-CimInstance Win32_VideoController | Select-Object Name, DriverVersion | Format-List
+      - name: Save crash dumps
+        shell: pwsh
+        run: |
+          $k = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\ask_browser.exe'
+          New-Item -Path $k -Force | Out-Null
+          New-ItemProperty -Path $k -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $k -Name DumpFolder -Value "$env:RUNNER_TEMP\dumps" -PropertyType ExpandString -Force | Out-Null
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\dumps" | Out-Null
+      - name: Install
+        shell: pwsh
+        run: |
+          $p = Start-Process "$env:RUNNER_TEMP\setup.exe" -ArgumentList '/S' -PassThru -Wait
+          "installer exit $($p.ExitCode)"
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter ask_browser.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (!$exe) { throw 'ask_browser.exe not found after install' }
+          "exe=$($exe.FullName)" | Out-File -Append $env:GITHUB_ENV
+          (Get-Item $exe.FullName).VersionInfo | Format-List FileVersion, ProductVersion
+      - name: Launch
+        shell: pwsh
+        run: |
+          $profile = "$env:RUNNER_TEMP\profile"
+          $log = "$env:RUNNER_TEMP\ask-stdout.txt"
+          $p = Start-Process $env:exe -ArgumentList "--automated-run=arm-ci", "--profile=$profile", '--skip-onboarding' -PassThru -RedirectStandardError "$env:RUNNER_TEMP\ask-stderr.txt" -RedirectStandardOutput $log
+          $deadline = (Get-Date).AddSeconds([int]'${{ inputs.seconds }}')
+          while ((Get-Date) -lt $deadline -and !$p.HasExited) { Start-Sleep 2 }
+          if ($p.HasExited) { "ASK EXITED: code $($p.ExitCode) after $([int]((Get-Date) - $p.StartTime).TotalSeconds) s"; $script:failed = $true }
+          else { "ASK STILL UP after ${{ inputs.seconds }} s"; Stop-Process -Id $p.Id -Force }
+          Start-Sleep 5
+          Get-ChildItem "$env:RUNNER_TEMP\dumps" | Format-Table Name, Length
+          Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Application Error'} -MaxEvents 5 -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'ask_browser' } | ForEach-Object { $_.Message }
+          if ($script:failed) { exit 1 }
+      - name: Encrypt and keep the dumps and logs
+        if: always()
+        shell: bash
+        env:
+          KEY: ${{ secrets.INSTALLER_KEY }}
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir -p out
+          tar -cf bundle.tar dumps ask-stdout.txt ask-stderr.txt profile/*.log 2>/dev/null || tar -cf bundle.tar dumps 2>/dev/null || true
+          printf '%s' "$KEY" > k
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in bundle.tar -out out/bundle.tar.enc -pass file:k
+          rm k
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results
+          path: ${{ runner.temp }}/out/bundle.tar.enc
+          retention-days: 7
