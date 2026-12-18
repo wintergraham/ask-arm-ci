@@ -1,0 +1,42 @@
+name: probe
+on:
+  workflow_dispatch:
+    inputs:
+      asset:
+        description: encrypted tar of test programs (release "builds")
+        required: true
+      args:
+        description: arguments for each program
+        default: ""
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - name: Fetch and decrypt the programs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ secrets.INSTALLER_KEY }}
+          ASSET: ${{ inputs.asset }}
+        run: |
+          gh release download builds -R "$GITHUB_REPOSITORY" -p "$ASSET" -D "$RUNNER_TEMP"
+          printf '%s' "$KEY" > "$RUNNER_TEMP/k"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$RUNNER_TEMP/$ASSET" -out "$RUNNER_TEMP/probe.tar" -pass "file:$RUNNER_TEMP/k"
+          rm "$RUNNER_TEMP/k" "$RUNNER_TEMP/$ASSET"
+          mkdir -p "$RUNNER_TEMP/probe"
+          tar -xf "$RUNNER_TEMP/probe.tar" -C "$RUNNER_TEMP/probe"
+      - name: Run each program
+        shell: pwsh
+        env:
+          ARGS: ${{ inputs.args }}
+        run: |
+          $args = if ($env:ARGS) { $env:ARGS -split ' ' } else { @() }
+          Get-ChildItem "$env:RUNNER_TEMP\probe" -Recurse -Filter *.exe | Sort-Object FullName | ForEach-Object {
+            "=== $($_.Directory.Name)/$($_.Name)"
+            & $_.FullName @args 2>&1 | ForEach-Object { "  $_" }
+            ('=== exit 0x{0:X8}' -f $LASTEXITCODE)
+          }
+          exit 0
