@@ -33,8 +33,9 @@ jobs:
         env:
           ARGS: ${{ inputs.args }}
         run: |
+          $ErrorActionPreference = 'Continue'
           $args = if ($env:ARGS) { $env:ARGS -split ' ' } else { @() }
-          Get-ChildItem "$env:RUNNER_TEMP\probe" -Recurse -Filter *.exe | Sort-Object FullName | ForEach-Object {
+          Get-ChildItem "$env:RUNNER_TEMP\probe" -Recurse -Filter *.exe | Where-Object { $_.Name -notlike '._*' } | Sort-Object FullName | ForEach-Object {
             "=== $($_.Directory.Name)/$($_.Name)"
             & $_.FullName @args 2>&1 | ForEach-Object { "  $_" }
             ('=== exit 0x{0:X8}' -f $LASTEXITCODE)
