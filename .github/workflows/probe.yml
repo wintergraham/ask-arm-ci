@@ -27,7 +27,7 @@ jobs:
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$RUNNER_TEMP/$ASSET" -out "$RUNNER_TEMP/probe.tar" -pass "file:$RUNNER_TEMP/k"
           rm "$RUNNER_TEMP/k" "$RUNNER_TEMP/$ASSET"
           mkdir -p "$RUNNER_TEMP/probe"
-          tar -xf "$RUNNER_TEMP/probe.tar" -C "$RUNNER_TEMP/probe"
+          cd "$RUNNER_TEMP/probe" && tar -xf ../probe.tar
       - name: Run each program
         shell: pwsh
         env:
